@@ -6,7 +6,7 @@ export type McpMetricsService = {
   recordTool: (tool: string, result: "error" | "success" | "unavailable") => void;
 };
 
-const knownRoutes = ["health", "mcp", "metrics", "ready", "schema", "version"];
+const knownRoutes = ["health", "mcp", "metrics", "ready", "schema", "version", "capabilities"];
 const knownTools = [
   "call_paid_resource",
   "get_payment_receipt",
