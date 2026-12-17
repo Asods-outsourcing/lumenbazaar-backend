@@ -12,6 +12,8 @@ export * from "./horizonFinality.js";
 export * from "./paymentAttemptStore.js";
 export * from "./paymentStatePersistence.js";
 export * from "./paymentPayload.js";
+export * from "./rpcValidation.js";
+export * from "./rpcIntegration.js";
 export * from "./settlementFeeCeiling.js";
 export * from "./paymentPersistence.js";
 export * from "./paymentSession.js";
