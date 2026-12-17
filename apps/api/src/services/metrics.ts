@@ -1,5 +1,11 @@
 import { Counter, Gauge, Histogram, Registry } from "prom-client";
 
+import {
+  getTransactionRetryMetrics,
+  type SchemaCacheEvent,
+  type SchemaCacheMetrics
+} from "@lumenbazaar/shared";
+
 export const knownQueues = [
   "settlement-confirmation",
   "resource-indexing",
@@ -26,6 +32,11 @@ export type MetricsService = {
     result: "confirmed" | "dead_letter" | "needs_review" | "pending"
   ) => void;
   recordCatalog: (type: "http" | "mcp" | "unknown", result: "accepted" | "rejected") => void;
+  /**
+   * Compiled-schema cache events. Labels come from the cache's fixed event
+   * and rejection-reason sets only, never from schema content.
+   */
+  recordSchemaCacheEvent: (event: SchemaCacheEvent, snapshot: SchemaCacheMetrics) => void;
   setDependencyStatus: (
     dependency: "horizon" | "postgres" | "redis" | "rpc" | "signer",
     ready: boolean
@@ -122,6 +133,22 @@ export function createMetricsService(): MetricsService {
     labelNames: ["type", "result"] as const,
     registers: [registry]
   });
+  const schemaCacheTotals = new Counter({
+    name: "lumenbazaar_schema_cache_total",
+    help: "Compiled resource-schema cache events by bounded event and rejection reason.",
+    labelNames: ["event", "reason"] as const,
+    registers: [registry]
+  });
+  const schemaCacheEntries = new Gauge({
+    name: "lumenbazaar_schema_cache_entries",
+    help: "Compiled resource schemas currently retained in the schema cache.",
+    registers: [registry]
+  });
+  const schemaCacheBytes = new Gauge({
+    name: "lumenbazaar_schema_cache_bytes",
+    help: "Accounted bytes currently retained by the compiled resource-schema cache.",
+    registers: [registry]
+  });
   const dependencyStatus = new Gauge({
     name: "lumenbazaar_dependency_up",
     help: "Whether a bounded backend dependency passed its latest readiness probe.",
@@ -140,14 +167,30 @@ export function createMetricsService(): MetricsService {
     labelNames: ["network"] as const,
     registers: [registry]
   });
+  // Mirrors the shared transaction-retry counters at collect time; labels
+  // are bounded by the retry policy (operation, conflict kind, outcome).
+  const transactionRetries = new Gauge({
+    name: "lumenbazaar_db_transaction_retries_total",
+    help: "Database transaction conflict retries and exhaustions by operation, conflict, and outcome.",
+    labelNames: ["operation", "conflict", "outcome"] as const,
+    registers: [registry]
+  });
 
   for (const queue of knownQueues) {
     queueDepth.set({ queue }, 0);
   }
+  schemaCacheEntries.set(0);
+  schemaCacheBytes.set(0);
 
   return {
     async collect() {
       uptime.set(process.uptime());
+      for (const metric of getTransactionRetryMetrics()) {
+        transactionRetries.set(
+          { operation: metric.operation, conflict: metric.conflict, outcome: metric.outcome },
+          metric.count
+        );
+      }
       return registry.metrics();
     },
     observeVerifyLatency(network, durationMs) {
@@ -192,6 +235,14 @@ export function createMetricsService(): MetricsService {
     },
     recordCatalog(type, result) {
       catalogTotals.inc({ type, result });
+    },
+    recordSchemaCacheEvent(event, snapshot) {
+      schemaCacheTotals.inc({
+        event: event.type,
+        reason: event.type === "rejection" ? event.reason : "none"
+      });
+      schemaCacheEntries.set(Math.max(0, snapshot.entries));
+      schemaCacheBytes.set(Math.max(0, snapshot.bytes));
     },
     setDependencyStatus(dependency, ready) {
       dependencyStatus.set({ dependency }, ready ? 1 : 0);
