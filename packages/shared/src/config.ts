@@ -167,7 +167,32 @@ export const envSchema = z.object({
    * with parallel calls.
    */
   MCP_TOOL_CONCURRENCY_PER_CLIENT: z.coerce.number().int().positive().default(5),
-  MCP_TOOL_CONCURRENCY_GLOBAL: z.coerce.number().int().positive().default(50)
+  MCP_TOOL_CONCURRENCY_GLOBAL: z.coerce.number().int().positive().default(50),
+  /**
+   * Days seller API key usage audit records are retained before cleanup
+   * deletes them. Records carry only the key identifier, route template,
+   * outcome class, timestamp, and a keyed source fingerprint.
+   */
+  SELLER_API_KEY_USAGE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /**
+   * Compiled resource-schema cache bounds (see
+   * docs/catalog/compiled-schema-cache.md). Attacker-controlled schemas
+   * must not exhaust process memory: entries, accounted bytes, and entry
+   * lifetime are all capped, with hard ceilings enforced here.
+   */
+  SCHEMA_CACHE_MAX_ENTRIES: z.coerce.number().int().positive().max(10_000).default(256),
+  SCHEMA_CACHE_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(64 * 1024 * 1024)
+    .default(4 * 1024 * 1024),
+  SCHEMA_CACHE_TTL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(24 * 60 * 60 * 1000)
+    .default(5 * 60 * 1000)
 });
 
 export type RawEnv = z.input<typeof envSchema>;
@@ -552,6 +577,37 @@ export const configKeyMetadata: Record<keyof RawEnv, ConfigKeyMetadata> = {
     sensitivity: "non-secret",
     section: "settlement",
     description: "Maximum wall-clock duration in milliseconds of one Horizon history traversal."
+  },
+  SELLER_API_KEY_USAGE_RETENTION_DAYS: {
+    owner: "api",
+    sensitivity: "non-secret",
+    section: "api",
+    description:
+      "Days seller API key usage audit records are retained before cleanup deletes them.",
+    notes: "Usage records never contain key material, raw IP addresses, tokens, or request bodies."
+  },
+  SCHEMA_CACHE_MAX_ENTRIES: {
+    owner: "api",
+    sensitivity: "non-secret",
+    section: "api",
+    description: "Maximum compiled resource schemas retained in the in-process schema cache.",
+    notes: "Hard ceiling of 10000 entries; least-recently-used entries are evicted first."
+  },
+  SCHEMA_CACHE_MAX_BYTES: {
+    owner: "api",
+    sensitivity: "non-secret",
+    section: "api",
+    description:
+      "Maximum accounted bytes retained by the compiled resource-schema cache (canonical form plus parsed copy plus overhead per entry).",
+    notes:
+      "Hard ceiling of 64 MiB. Schemas whose accounted cost exceeds the bound are validated but not cached."
+  },
+  SCHEMA_CACHE_TTL_MS: {
+    owner: "api",
+    sensitivity: "non-secret",
+    section: "api",
+    description: "Lifetime in milliseconds of a compiled resource-schema cache entry.",
+    notes: "Hits do not extend the lifetime; expired entries are recompiled on next use."
   }
 };
 

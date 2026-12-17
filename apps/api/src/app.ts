@@ -5,6 +5,7 @@ import Fastify from "fastify";
 
 import {
   type AppConfig,
+  CompiledSchemaCache,
   getReleaseCommit,
   listConfiguredNetworks,
   loadConfig,
@@ -72,6 +73,7 @@ import {
 import { InMemoryResourceStore, ResourceService } from "./services/resources.js";
 import { SearchService } from "./services/search.js";
 import { SellerApiKeyService } from "./services/sellerApiKeys.js";
+import { SellerApiKeyUsageService } from "./services/sellerApiKeyUsage.js";
 import { SellerService } from "./services/sellers.js";
 import type { WebhookService } from "./services/webhooks.js";
 import { WebhookEventService } from "./services/webhookEvents.js";
@@ -86,6 +88,7 @@ export type BuildApiAppOptions = {
   receiptService?: ReceiptService;
   sellerService?: SellerService;
   sellerApiKeyService?: SellerApiKeyService;
+  sellerApiKeyUsageService?: SellerApiKeyUsageService;
   webhookService?: WebhookService;
   webhookEventService?: WebhookEventService;
   resourceService?: ResourceService;
@@ -222,6 +225,13 @@ export function buildApiApp(options: BuildApiAppOptions = {}) {
   }
   const sellerService =
     options.sellerService ?? new SellerService(catalogPersistence.sellerStore, auditLogService);
+  const metricsService = options.metricsService ?? createMetricsService();
+  // One bounded compiled-schema cache shared by catalog validation and
+  // resource writes, so a schema compiled on either path is reused on both.
+  const schemaCache = new CompiledSchemaCache({
+    ...(config.catalog?.schemaCache ?? {}),
+    onEvent: (event, snapshot) => metricsService.recordSchemaCacheEvent?.(event, snapshot)
+  });
   const resourceService =
     options.resourceService ??
     new ResourceService(
@@ -229,7 +239,9 @@ export function buildApiApp(options: BuildApiAppOptions = {}) {
       sellerService,
       catalogPersistence.resourceStore,
       catalogPersistence.indexingQueue,
-      auditLogService
+      auditLogService,
+      undefined,
+      schemaCache
     );
   const sellerApiKeyService =
     options.sellerApiKeyService ??
@@ -239,15 +251,38 @@ export function buildApiApp(options: BuildApiAppOptions = {}) {
       undefined,
       (sellerId) => sellerService.getSellerStatus(sellerId)
     );
+  const sellerApiKeyUsageService =
+    options.sellerApiKeyUsageService ??
+    new SellerApiKeyUsageService(catalogPersistence.sellerApiKeyUsageStore, {
+      retentionDays: config.sellerApiKeyUsage.retentionDays,
+      // Key the source fingerprint with the configured signing secret when
+      // present so fingerprints are stable across restarts; otherwise the
+      // service generates an ephemeral per-process secret.
+      ...(config.eventStreams.signingSecret === undefined
+        ? {}
+        : { fingerprintSecret: config.eventStreams.signingSecret })
+    });
+  // Retention cleanup for usage audit records: run once at startup and then
+  // periodically. The timer is unref'd and cleared on close so it never
+  // keeps the process (or a test) alive.
+  const runUsageRetentionCleanup = () => {
+    void sellerApiKeyUsageService.cleanupExpired().catch((error: unknown) => {
+      app.log.warn({ err: error }, "seller API key usage retention cleanup failed");
+    });
+  };
+  runUsageRetentionCleanup();
+  const usageRetentionTimer = setInterval(runUsageRetentionCleanup, 6 * 60 * 60 * 1000);
+  usageRetentionTimer.unref();
+  app.addHook("onClose", async () => clearInterval(usageRetentionTimer));
   registerSellerApiKeyAuth(app, {
     sellerApiKeyService,
+    sellerApiKeyUsageService,
     resolveResourceSeller: async (resourceId) => {
       const resource = await resourceService.getResource(resourceId).catch(() => undefined);
       return resource?.sellerId;
     }
   });
   registerRateLimitHook(app, { rateLimitService });
-  const metricsService = options.metricsService ?? createMetricsService();
   const operationalMetrics = createOperationalMetricsRefresher(config, metricsService);
   app.addHook("onClose", async () => operationalMetrics.close());
   const receiptService =
@@ -290,7 +325,8 @@ export function buildApiApp(options: BuildApiAppOptions = {}) {
       store: options.paymentSessionStore ?? paymentPersistence.paymentSessionStore
     });
   const catalogValidationService =
-    options.catalogValidationService ?? new CatalogValidationService(config, sellerService);
+    options.catalogValidationService ??
+    new CatalogValidationService(config, sellerService, { schemaCache });
   const catalogService =
     options.catalogService ??
     new CatalogService(catalogValidationService, resourceService, {
@@ -425,7 +461,7 @@ export function buildApiApp(options: BuildApiAppOptions = {}) {
       return resource?.sellerId;
     }
   });
-  registerSellerRoutes(app, { sellerService, sellerApiKeyService });
+  registerSellerRoutes(app, { sellerService, sellerApiKeyService, sellerApiKeyUsageService });
   registerWebhookRoutes(app, {
     ...(options.webhookService === undefined ? {} : { webhookService: options.webhookService }),
     resolveSellerStatus: (sellerId) => sellerService.getSellerStatus(sellerId)
