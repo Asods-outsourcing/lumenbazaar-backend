@@ -8,7 +8,6 @@ import {
   decodeCursor,
   encodeCursor,
   getTraceparent,
-  isSellerApiKeyScope,
   isSupportedNetwork,
   LumenError,
   normalizeLimit,
@@ -185,7 +184,7 @@ export class PrismaResourceStore implements ResourceStore {
   constructor(private readonly db: PrismaClient) {}
 
   async createResource(input: CreateResourceInput) {
-    return this.db.$transaction(async (tx) => {
+    return runTransactionWithRetry(this.db, { operation: "resource.create" }, async (tx) => {
       const resource = mapResource(await tx.resource.create({ data: resourceCreateData(input) }));
       await tx.resourceVersion.create({
         data: { resourceId: resource.id, version: 1, metadata: json(resourceToMetadata(resource)) }
@@ -206,7 +205,7 @@ export class PrismaResourceStore implements ResourceStore {
     input: UpdateResourceInput,
     options: ResourceMutationOptions
   ) {
-    return this.db.$transaction(async (tx) => {
+    return runTransactionWithRetry(this.db, { operation: "resource.update" }, async (tx) => {
       const current = await tx.resource.findUnique({ where: { id: resourceId } });
       if (current === null) {
         throw new LumenError("RESOURCE_NOT_FOUND", "Resource was not found.");
@@ -325,7 +324,7 @@ export class PrismaResourceStore implements ResourceStore {
     metadata: JsonObject,
     options: ResourceMutationOptions
   ) {
-    return this.db.$transaction(async (tx) => {
+    return runTransactionWithRetry(this.db, { operation: "resource.rollback" }, async (tx) => {
       const current = await tx.resource.findUnique({ where: { id: resourceId } });
       if (current === null) {
         throw new LumenError("RESOURCE_NOT_FOUND", "Resource was not found.");
@@ -395,7 +394,7 @@ export class PrismaResourceStore implements ResourceStore {
     deletedBy: string,
     options: ResourceMutationOptions
   ) {
-    return this.db.$transaction(async (tx) => {
+    return runTransactionWithRetry(this.db, { operation: "resource.soft_delete" }, async (tx) => {
       const current = await tx.resource.findUnique({ where: { id: resourceId } });
       if (current === null) {
         throw new LumenError("RESOURCE_NOT_FOUND", "Resource was not found.");
@@ -439,7 +438,7 @@ export class PrismaResourceStore implements ResourceStore {
   }
 
   async restoreResource(resourceId: string, options: ResourceMutationOptions) {
-    return this.db.$transaction(async (tx) => {
+    return runTransactionWithRetry(this.db, { operation: "resource.restore" }, async (tx) => {
       const current = await tx.resource.findUnique({ where: { id: resourceId } });
       if (current === null) {
         throw new LumenError("RESOURCE_NOT_FOUND", "Resource was not found.");
@@ -520,7 +519,7 @@ export class PrismaResourceStore implements ResourceStore {
   }
 
   async purgeResource(resourceId: string) {
-    await this.db.$transaction(async (tx) => {
+    await runTransactionWithRetry(this.db, { operation: "resource.purge" }, async (tx) => {
       const resource = await tx.resource.findUnique({ where: { id: resourceId } });
       if (resource === null || resource.purgedAt !== null) {
         return; // Already purged or never existed
@@ -777,6 +776,139 @@ export class PrismaSellerApiKeyStore implements SellerApiKeyStore {
       data: { lastUsedAt }
     });
   }
+}
+
+export class PrismaSellerApiKeyUsageStore implements SellerApiKeyUsageStore {
+  constructor(private readonly db: PrismaClient) {}
+
+  async create(input: Omit<SellerApiKeyUsageRecord, "id">) {
+    return mapSellerApiKeyUsage(
+      await this.db.sellerApiKeyUsage.create({
+        data: { ...input, createdAt: new Date(input.createdAt) }
+      })
+    );
+  }
+
+  async list(query: SellerApiKeyUsageListQuery) {
+    const rows = await this.db.sellerApiKeyUsage.findMany({
+      where: {
+        sellerId: query.sellerId,
+        ...(query.keyId === undefined ? {} : { keyId: query.keyId }),
+        ...(query.outcome === undefined ? {} : { outcome: query.outcome }),
+        ...(query.from === undefined && query.to === undefined
+          ? {}
+          : {
+              createdAt: {
+                ...(query.from === undefined ? {} : { gte: query.from }),
+                ...(query.to === undefined ? {} : { lte: query.to })
+              }
+            }),
+        ...(query.cursor?.createdAt === undefined
+          ? {}
+          : {
+              OR: [
+                { createdAt: { lt: new Date(query.cursor.createdAt) } },
+                {
+                  createdAt: new Date(query.cursor.createdAt),
+                  id: { lt: query.cursor.id }
+                }
+              ]
+            })
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: query.limit
+    });
+    return rows.map(mapSellerApiKeyUsage);
+  }
+
+  async summarize(query: SellerApiKeyUsageSummaryQuery) {
+    const where = {
+      sellerId: query.sellerId,
+      ...(query.keyId === undefined ? {} : { keyId: query.keyId }),
+      createdAt: { gte: query.from, lte: query.to }
+    };
+    const [total, outcomeGroups, keyGroups, routeGroups, bounds] = await Promise.all([
+      this.db.sellerApiKeyUsage.count({ where }),
+      this.db.sellerApiKeyUsage.groupBy({
+        by: ["outcome"],
+        where,
+        _count: { _all: true }
+      }),
+      this.db.sellerApiKeyUsage.groupBy({
+        by: ["keyId"],
+        where,
+        _count: { _all: true },
+        _max: { createdAt: true },
+        orderBy: { _count: { keyId: "desc" } },
+        take: MAX_SELLER_API_KEY_USAGE_SUMMARY_GROUPS
+      }),
+      this.db.sellerApiKeyUsage.groupBy({
+        by: ["method", "routeTemplate"],
+        where,
+        _count: { _all: true },
+        _max: { createdAt: true },
+        orderBy: { _count: { routeTemplate: "desc" } },
+        take: MAX_SELLER_API_KEY_USAGE_SUMMARY_GROUPS
+      }),
+      this.db.sellerApiKeyUsage.aggregate({
+        where,
+        _min: { createdAt: true },
+        _max: { createdAt: true }
+      })
+    ]);
+    return {
+      total,
+      byOutcome: outcomeGroups.map((group) => ({
+        outcome: group.outcome as SellerApiKeyUsageOutcome,
+        count: group._count._all
+      })),
+      byKey: keyGroups.map((group) => ({
+        keyId: group.keyId,
+        count: group._count._all,
+        lastSeenAt: group._max.createdAt?.toISOString() ?? null
+      })),
+      byRoute: routeGroups.map((group) => ({
+        method: group.method,
+        routeTemplate: group.routeTemplate,
+        count: group._count._all,
+        lastSeenAt: group._max.createdAt?.toISOString() ?? null
+      })),
+      firstSeenAt: bounds._min.createdAt?.toISOString() ?? null,
+      lastSeenAt: bounds._max.createdAt?.toISOString() ?? null
+    };
+  }
+
+  async deleteOlderThan(cutoff: Date, limit: number) {
+    const expired = await this.db.sellerApiKeyUsage.findMany({
+      where: { createdAt: { lt: cutoff } },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: limit,
+      select: { id: true }
+    });
+    if (expired.length === 0) {
+      return 0;
+    }
+    const result = await this.db.sellerApiKeyUsage.deleteMany({
+      where: { id: { in: expired.map((row) => row.id) } }
+    });
+    return result.count;
+  }
+}
+
+function mapSellerApiKeyUsage(
+  row: Prisma.SellerApiKeyUsageGetPayload<object>
+): SellerApiKeyUsageRecord {
+  return {
+    id: row.id,
+    sellerId: row.sellerId,
+    keyId: row.keyId,
+    method: row.method,
+    routeTemplate: row.routeTemplate,
+    outcome: row.outcome as SellerApiKeyUsageOutcome,
+    statusCode: row.statusCode,
+    sourceFingerprint: row.sourceFingerprint,
+    createdAt: row.createdAt.toISOString()
+  };
 }
 
 export class PrismaCatalogEventStore implements CatalogEventStore {
@@ -1140,6 +1272,7 @@ export function createCatalogPersistence(config: AppConfig) {
   return {
     sellerStore: new PrismaSellerStore(db) as SellerStore,
     sellerApiKeyStore: new PrismaSellerApiKeyStore(db) as SellerApiKeyStore,
+    sellerApiKeyUsageStore: new PrismaSellerApiKeyUsageStore(db) as SellerApiKeyUsageStore,
     resourceStore: new PrismaResourceStore(db) as ResourceStore,
     moderationAppealStore: new PrismaModerationAppealStore(db) as ModerationAppealStore,
     eventStore: new PrismaCatalogEventStore(db) as CatalogEventStore,
@@ -1314,20 +1447,16 @@ function mapSearchDocument(row: Prisma.SearchDocumentGetPayload<object>): Search
 }
 
 function mapSellerApiKey(row: Prisma.SellerApiKeyGetPayload<object>): SellerApiKeyRecord {
-  const scopes = row.scopes as unknown;
-  if (
-    !Array.isArray(scopes) ||
-    scopes.some((scope) => typeof scope !== "string" || !isSellerApiKeyScope(scope))
-  ) {
-    throw new Error("Stored seller API key scopes are invalid.");
-  }
   return {
     id: row.id,
     sellerId: row.sellerId,
     name: row.name,
     keyPrefix: row.keyPrefix,
     keyHash: row.keyHash,
-    scopes: scopes as SellerApiKeyScope[],
+    // Least-privilege migration: unknown stored scopes are dropped and an
+    // empty/legacy scope list normalizes to read-only defaults instead of
+    // failing the request or silently granting new capabilities.
+    scopes: normalizeSellerApiKeyScopes(row.scopes as unknown),
     status: row.status as SellerApiKey["status"],
     expiresAt: row.expiresAt?.toISOString() ?? null,
     lastUsedAt: row.lastUsedAt?.toISOString() ?? null,

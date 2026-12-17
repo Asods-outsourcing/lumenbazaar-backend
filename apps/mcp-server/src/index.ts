@@ -17,8 +17,18 @@ export {
   handleToolError
 } from "./errors.js";
 export { McpPaymentToolService } from "./paymentTools.js";
-export { createMcpMetricsService } from "./metrics.js";
-export type { McpMetricsService } from "./metrics.js";
+export {
+  classifyToolError,
+  createMcpMetricsService,
+  KNOWN_MCP_TOOLS,
+  normalizeMcpToolLabel
+} from "./metrics.js";
+export type {
+  McpMetricsService,
+  McpToolMetricTimer,
+  McpToolOutcome,
+  McpToolResult
+} from "./metrics.js";
 export type {
   CallPaidResourceInput,
   GetPaymentReceiptInput,
