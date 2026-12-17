@@ -59,3 +59,14 @@ export {
   type McpTruncationMetadata,
   type ToolName
 } from "./tools.js";
+export {
+  buildCapabilityDocument,
+  computeCapabilityEtag,
+  etagMatches,
+  mcpCapabilityDocumentSchema,
+  mcpCapabilitySchemaVersion,
+  mcpProtocolVersion,
+  type CapabilityDocument,
+  type CapabilityDocumentInputs,
+  type CapabilityLimits
+} from "./capabilities.js";
