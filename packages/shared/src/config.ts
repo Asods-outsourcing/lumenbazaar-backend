@@ -167,7 +167,13 @@ export const envSchema = z.object({
    * with parallel calls.
    */
   MCP_TOOL_CONCURRENCY_PER_CLIENT: z.coerce.number().int().positive().default(5),
-  MCP_TOOL_CONCURRENCY_GLOBAL: z.coerce.number().int().positive().default(50)
+  MCP_TOOL_CONCURRENCY_GLOBAL: z.coerce.number().int().positive().default(50),
+  /**
+   * Maximum age (in milliseconds) of search index results before they are
+   * considered stale and results are marked as degraded. Applies to all
+   * search endpoints.
+   */
+  SEARCH_INDEX_MAX_AGE_MS: z.coerce.number().int().positive().default(300_000) // 5 minutes
 });
 
 export type RawEnv = z.input<typeof envSchema>;
@@ -552,6 +558,12 @@ export const configKeyMetadata: Record<keyof RawEnv, ConfigKeyMetadata> = {
     sensitivity: "non-secret",
     section: "settlement",
     description: "Maximum wall-clock duration in milliseconds of one Horizon history traversal."
+  },
+  SEARCH_INDEX_MAX_AGE_MS: {
+    owner: "api, worker",
+    sensitivity: "non-secret",
+    section: "features",
+    description: "Maximum age in milliseconds of search index results before they are marked as stale."
   }
 };
 
@@ -606,6 +618,7 @@ export type AppConfig = {
   };
   features: {
     uptoScheme: boolean;
+    searchIndexMaxAgeMs: number;
   };
   networks: Record<NetworkId, NetworkConfig>;
 };
@@ -753,7 +766,8 @@ export function loadConfig(
       reviewerToken: env.MODERATION_REVIEWER_TOKEN
     },
     features: {
-      uptoScheme: env.ENABLE_UPTO_SCHEME
+      uptoScheme: env.ENABLE_UPTO_SCHEME,
+      searchIndexMaxAgeMs: env.SEARCH_INDEX_MAX_AGE_MS
     },
     networks
   };

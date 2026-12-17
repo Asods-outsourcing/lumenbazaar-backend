@@ -98,8 +98,9 @@ export async function handleSearchSync(
           // Build search document
           const body = buildSearchBody(resource);
           const ranking = buildRankingFields(resource);
+          const now = new Date();
 
-          // Update SearchDocument in database
+          // Update SearchDocument in database with freshness metadata
           await db.searchDocument.upsert({
             where: { resourceId: resource.id },
             create: {
@@ -107,13 +108,17 @@ export async function handleSearchSync(
               sellerId: resource.sellerId,
               body,
               ranking: ranking as never,
-              indexedAt: new Date(),
+              indexedAt: now,
+              sourceRevision: resource.version.toString(),
+              completionTime: now,
               stale: false
             },
             update: {
               body,
               ranking: ranking as never,
-              indexedAt: new Date(),
+              indexedAt: now,
+              sourceRevision: resource.version.toString(),
+              completionTime: now,
               stale: false
             }
           });
