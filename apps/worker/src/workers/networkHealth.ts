@@ -48,7 +48,7 @@ export async function handleNetworkHealth(job: Job<NetworkHealthJobData>) {
       horizonHealthy = false;
     }
 
-    // Check RPC health (basic connectivity check)
+    // Check RPC health (basic connectivity check with validation)
     try {
       const response = await fetch(rpcUrl, {
         method: "POST",
@@ -62,8 +62,18 @@ export async function handleNetworkHealth(job: Job<NetworkHealthJobData>) {
       });
 
       if (response.ok) {
-        rpcHealthy = true;
-        job.log(`RPC healthy`);
+        // Validate response before marking as healthy
+        const payload = (await response.json()) as unknown;
+        try {
+          // Basic validation that we got a valid RPC response
+          if (typeof payload === "object" && payload !== null && "result" in payload) {
+            rpcHealthy = true;
+            job.log(`RPC healthy`);
+          }
+        } catch {
+          job.log(`RPC response validation failed`);
+          rpcHealthy = false;
+        }
       }
     } catch (err) {
       const errorMsg = redactSensitiveText(err instanceof Error ? err.message : String(err));
