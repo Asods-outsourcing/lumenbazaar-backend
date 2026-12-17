@@ -372,20 +372,23 @@ model McpTool {
 }
 
 model SearchDocument {
-  id         String    @id @default(cuid())
-  resourceId String    @unique
-  sellerId   String
-  body       String
-  ranking    Json
-  indexedAt  DateTime?
-  stale      Boolean   @default(true)
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  resource   Resource  @relation(fields: [resourceId], references: [id], onDelete: Cascade)
-  seller     Seller    @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  id                String    @id @default(cuid())
+  resourceId        String    @unique
+  sellerId          String
+  body              String
+  ranking           Json
+  indexedAt         DateTime?
+  stale             Boolean   @default(true)
+  sourceRevision    String?   // Source catalog revision that produced this index
+  completionTime    DateTime? // When the index was completed (server time)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  resource          Resource  @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  seller            Seller    @relation(fields: [sellerId], references: [id], onDelete: Cascade)
 
   @@index([sellerId])
   @@index([stale])
+  @@index([completionTime]) // For staleness queries
 }
 
 model ConformanceRun {

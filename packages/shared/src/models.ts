@@ -166,6 +166,10 @@ export type SearchDocument = {
   ranking: JsonObject;
   indexedAt: string | null;
   stale: boolean;
+  /** Source catalog revision that produced this index (e.g., resource versionId or hash) */
+  sourceRevision: string | null;
+  /** Server timestamp when the index was completed (used for staleness checks) */
+  completionTime: string | null;
   createdAt: string;
   updatedAt: string;
 };
